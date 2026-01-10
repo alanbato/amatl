@@ -310,6 +310,155 @@ class ScrolltextDocument:
         """
         return [node for node in self.nodes if isinstance(node, Heading)]
 
+    def to_html(self) -> str:
+        """Convert scrolltext document to HTML.
+
+        Returns:
+            HTML string with semantic markup.
+
+        Examples:
+            >>> doc = parse_scrolltext("# Title\\n\\nParagraph text")
+            >>> html = doc.to_html()
+            >>> "<h1>Title</h1>" in html
+            True
+        """
+        import html as html_module
+
+        lines: list[str] = []
+        in_list = False
+
+        for node in self.nodes:
+            # Close list if we're not in a list item
+            if in_list and not isinstance(node, ListItem):
+                lines.append("</ul>")
+                in_list = False
+
+            if isinstance(node, Heading):
+                text = html_module.escape(node.text)
+                lines.append(f"<h{node.level}>{text}</h{node.level}>")
+            elif isinstance(node, Paragraph):
+                text = html_module.escape(node.text)
+                lines.append(f"<p>{text}</p>")
+            elif isinstance(node, Link):
+                url = html_module.escape(node.url)
+                text = html_module.escape(node.text or node.url)
+                if node.is_input:
+                    lines.append(
+                        f'<form action="{url}"><input type="text">'
+                        f'<button type="submit">{text}</button></form>'
+                    )
+                else:
+                    lines.append(f'<p><a href="{url}">{text}</a></p>')
+            elif isinstance(node, CodeBlock):
+                content = html_module.escape(node.content)
+                if node.tag:
+                    tag = html_module.escape(node.tag)
+                    lines.append(
+                        f'<pre><code class="language-{tag}">{content}</code></pre>'
+                    )
+                else:
+                    lines.append(f"<pre><code>{content}</code></pre>")
+            elif isinstance(node, Quote):
+                text = html_module.escape(node.text)
+                lines.append(f"<blockquote><p>{text}</p></blockquote>")
+            elif isinstance(node, ListItem):
+                if not in_list:
+                    lines.append("<ul>")
+                    in_list = True
+                text = html_module.escape(node.text)
+                lines.append(f"<li>{text}</li>")
+            elif isinstance(node, ThematicBreak):
+                lines.append("<hr>")
+
+        # Close any open list
+        if in_list:
+            lines.append("</ul>")
+
+        return "\n".join(lines)
+
+    def to_gemtext(self) -> str:
+        """Convert scrolltext document to Gemtext (Gemini markup).
+
+        Note: Some scrolltext features (link relations, input links) are
+        converted to their closest Gemtext equivalent.
+
+        Returns:
+            Gemtext string compatible with Gemini protocol.
+
+        Examples:
+            >>> doc = parse_scrolltext("# Title\\n\\n=> /link Click here")
+            >>> gemtext = doc.to_gemtext()
+            >>> "# Title" in gemtext
+            True
+        """
+        lines: list[str] = []
+
+        for node in self.nodes:
+            if isinstance(node, Heading):
+                prefix = "#" * min(node.level, 3)  # Gemtext only has 3 levels
+                lines.append(f"{prefix} {node.text}")
+            elif isinstance(node, Paragraph):
+                lines.append(node.text)
+            elif isinstance(node, Link):
+                # Gemtext uses => for all links
+                text = f" {node.text}" if node.text else ""
+                lines.append(f"=> {node.url}{text}")
+            elif isinstance(node, CodeBlock):
+                tag = node.tag if node.tag else ""
+                lines.append(f"```{tag}")
+                lines.append(node.content)
+                lines.append("```")
+            elif isinstance(node, Quote):
+                lines.append(f"> {node.text}")
+            elif isinstance(node, ListItem):
+                lines.append(f"* {node.text}")
+            elif isinstance(node, ThematicBreak):
+                # Gemtext doesn't have thematic breaks, use empty line
+                lines.append("")
+
+        return "\n".join(lines)
+
+    def to_plain(self) -> str:
+        """Convert scrolltext document to plain text.
+
+        Strips all markup and formatting, leaving only text content.
+        Useful for search indexing or text-to-speech.
+
+        Returns:
+            Plain text with no formatting.
+
+        Examples:
+            >>> doc = parse_scrolltext("# Title\\n\\n=> /link Click here")
+            >>> plain = doc.to_plain()
+            >>> "Title" in plain
+            True
+            >>> "=>" in plain
+            False
+        """
+        lines: list[str] = []
+
+        for node in self.nodes:
+            if isinstance(node, Heading):
+                lines.append(node.text)
+                lines.append("")  # Blank line after headings
+            elif isinstance(node, Paragraph):
+                lines.append(node.text)
+            elif isinstance(node, Link):
+                if node.text:
+                    lines.append(f"{node.text} ({node.url})")
+                else:
+                    lines.append(node.url)
+            elif isinstance(node, CodeBlock):
+                lines.append(node.content)
+            elif isinstance(node, Quote):
+                lines.append(f'"{node.text}"')
+            elif isinstance(node, ListItem):
+                lines.append(f"• {node.text}")
+            elif isinstance(node, ThematicBreak):
+                lines.append("---")
+
+        return "\n".join(lines)
+
 
 # Regex for parsing link lines
 _LINK_RELATION_PATTERN = re.compile(r"\[([^\]]*)\]")
