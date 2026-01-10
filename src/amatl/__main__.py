@@ -356,8 +356,7 @@ def serve(
         Path | None,
         typer.Option(
             "--cert",
-            help="Path to TLS certificate file",
-            exists=True,
+            help="Path to TLS certificate (auto-generated if omitted)",
             file_okay=True,
             dir_okay=False,
             resolve_path=True,
@@ -367,8 +366,7 @@ def serve(
         Path | None,
         typer.Option(
             "--key",
-            help="Path to TLS private key file",
-            exists=True,
+            help="Path to TLS private key (auto-generated if omitted)",
             file_okay=True,
             dir_okay=False,
             resolve_path=True,
@@ -384,9 +382,15 @@ def serve(
     Either provide a document root directory as argument, or use --config
     to load settings from a TOML file. CLI options override config file values.
 
+    If no TLS certificate is provided, a self-signed certificate will be
+    automatically generated for the hostname (stored in ~/.amatl/certs/).
+
     Examples:
 
-        # Serve current directory
+        # Serve with auto-generated certificate
+        $ amatl serve ./public
+
+        # Serve with custom certificate
         $ amatl serve ./public --cert cert.pem --key key.pem
 
         # Serve using config file
@@ -395,6 +399,36 @@ def serve(
         # Serve with config file and CLI overrides
         $ amatl serve --config server.toml --port 8080
     """
+
+    def _generate_self_signed_cert(hostname: str) -> tuple[Path, Path]:
+        """Generate a self-signed certificate for the hostname."""
+        from tlacacoca import generate_self_signed_cert
+
+        cert_dir = Path.home() / ".amatl" / "certs"
+        cert_dir.mkdir(parents=True, exist_ok=True)
+
+        cert_path = cert_dir / f"{hostname}.crt"
+        key_path = cert_dir / f"{hostname}.key"
+
+        # Generate if doesn't exist
+        if not cert_path.exists() or not key_path.exists():
+            console.print(
+                f"[cyan]Generating self-signed certificate for {hostname}...[/]"
+            )
+            cert_pem, key_pem = generate_self_signed_cert(
+                hostname=hostname,
+                organization="Amatl Server",
+                valid_days=365,
+            )
+            cert_path.write_bytes(cert_pem)
+            key_path.write_bytes(key_pem)
+            # Set restrictive permissions on key
+            key_path.chmod(0o600)
+            console.print(f"[green]Certificate saved to {cert_path}[/]")
+        else:
+            console.print(f"[dim]Using existing certificate: {cert_path}[/]")
+
+        return cert_path, key_path
 
     async def _serve() -> None:
         try:
@@ -433,6 +467,12 @@ def serve(
                     key_path=key,
                     default_language=default_language or "en",
                 )
+
+            # Auto-generate certificate if not provided
+            if config.cert_path is None or config.key_path is None:
+                gen_cert, gen_key = _generate_self_signed_cert(config.hostname)
+                config.cert_path = gen_cert
+                config.key_path = gen_key
 
             # Display startup info
             console.print("[bold cyan]Amatl Scroll Server[/]")
