@@ -288,7 +288,8 @@ def meta(
                 auto_trust=not no_trust,
             ) as client:
                 response = await client.get_metadata(url)
-                _format_response(response, verbose=verbose)
+                # Always show metadata headers for meta command
+                _format_response(response, verbose=True)
 
                 if not response.is_success:
                     raise typer.Exit(code=1)

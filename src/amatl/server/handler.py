@@ -183,6 +183,10 @@ class StaticFileHandler:
         if self.strip_frontmatter and mime_type.startswith("text/"):
             body = strip_frontmatter(content)
 
+        # Metadata requests return headers only, no body
+        if request.is_metadata_request:
+            body = b""
+
         return ScrollResponse.success(
             status=status,
             mime_type=mime_type,
