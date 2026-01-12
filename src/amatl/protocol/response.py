@@ -13,10 +13,53 @@ Error/Input/Redirect response format:
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
+from datetime import datetime
 
 from .constants import CRLF
 from .status import StatusCode
+
+# ISO8601 pattern with required Z suffix (UTC)
+_ISO8601_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$")
+
+
+def validate_iso8601_date(date_str: str) -> bool:
+    """Validate ISO8601 date string with required Z suffix.
+
+    Per Scroll spec: "All dates are in UTC and ISO8601 format... The 'Z'
+    suffix is required in all dates."
+
+    Args:
+        date_str: Date string to validate.
+
+    Returns:
+        True if valid or empty, False otherwise.
+
+    Examples:
+        >>> validate_iso8601_date("2024-01-15T12:00:00Z")
+        True
+        >>> validate_iso8601_date("2024-01-15T12:00:00.123Z")
+        True
+        >>> validate_iso8601_date("2024-01-15T12:00:00")
+        False
+        >>> validate_iso8601_date("")
+        True
+    """
+    # Empty dates are allowed (optional metadata)
+    if not date_str:
+        return True
+
+    # Check pattern match
+    if not _ISO8601_PATTERN.match(date_str):
+        return False
+
+    # Verify it's actually a valid date (not 2024-99-99 etc.)
+    try:
+        datetime.fromisoformat(date_str.replace("Z", "+00:00"))
+        return True
+    except ValueError:
+        return False
 
 
 @dataclass(frozen=True)
@@ -78,7 +121,7 @@ class ScrollResponse:
             ScrollResponse instance.
 
         Raises:
-            ValueError: If status is not a success code.
+            ValueError: If status is not a success code or dates are invalid.
 
         Examples:
             >>> resp = ScrollResponse.success(
@@ -92,6 +135,18 @@ class ScrollResponse:
         """
         if not (20 <= status < 30):
             raise ValueError(f"Invalid success status: {status}")
+
+        # Validate dates if provided (per spec: must be ISO8601 with Z suffix)
+        if publish_date and not validate_iso8601_date(publish_date):
+            raise ValueError(
+                f"Invalid publish_date: must be ISO8601 UTC format with Z suffix, "
+                f"got '{publish_date}'"
+            )
+        if modification_date and not validate_iso8601_date(modification_date):
+            raise ValueError(
+                f"Invalid modification_date: must be ISO8601 UTC format with Z suffix, "
+                f"got '{modification_date}'"
+            )
 
         return cls(
             status=status,

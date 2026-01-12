@@ -221,8 +221,8 @@ class TestScrollResponseSerialization:
             StatusCode.SUCCESS_ARTS,
             "text/scroll",
             author="Bob",
-            publish_date="2024-01-01",
-            modification_date="2024-02-01",
+            publish_date="2024-01-01T00:00:00Z",
+            modification_date="2024-02-01T00:00:00Z",
             body=b"Content here",
         )
         data = original.to_bytes()

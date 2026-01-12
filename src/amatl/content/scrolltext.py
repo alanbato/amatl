@@ -239,18 +239,30 @@ class Quote:
 
 @dataclass
 class ListItem:
-    """List item.
+    """List item with nesting and ordering support.
 
     Attributes:
-        text: Item text content.
+        text: Item text content (without list marker prefix).
+        level: Nesting level (1-4, corresponding to *, **, ***, ****).
+        ordered: True if this is an ordered list item (has number/letter prefix).
+        marker: The ordering marker for ordered lists ("1", "2", "a", "b", etc.).
 
     Examples:
         >>> item = ListItem(text="First item")
         >>> item.text
         'First item'
+        >>> item.level
+        1
+
+        >>> item = ListItem(text="Nested", level=2, ordered=True, marker="a")
+        >>> item.ordered
+        True
     """
 
     text: str
+    level: int = 1
+    ordered: bool = False
+    marker: str = ""
 
 
 @dataclass
@@ -258,6 +270,163 @@ class ThematicBreak:
     """Thematic break (horizontal rule)."""
 
     pass
+
+
+@dataclass
+class TextSpan:
+    """A span of text with optional inline formatting.
+
+    Attributes:
+        text: The text content.
+        strong: Bold/strong formatting (*text*).
+        emphasis: Italic/emphasis formatting (_text_).
+        code: Inline code formatting (`text`).
+
+    Examples:
+        >>> span = TextSpan(text="hello", strong=True)
+        >>> span.strong
+        True
+    """
+
+    text: str
+    strong: bool = False
+    emphasis: bool = False
+    code: bool = False
+
+
+# Whitespace characters for inline markup purposes (including zero-width space)
+_WHITESPACE_CHARS = frozenset(" \t\n\r\u200b")
+
+
+def parse_inline(text: str) -> list[TextSpan]:
+    """Parse inline markup (* _ `) within text.
+
+    Toggle rules (per Scroll spec):
+    - Each toggle (* _ `) must have non-whitespace on at least one side
+    - That non-whitespace cannot be the toggle character itself
+    - A toggle between two punctuation/symbol characters is not a toggle
+    - Unclosed toggles auto-close at end of text
+    - Zero-width space (U+200B) is treated as whitespace
+
+    Args:
+        text: Text with potential inline markup.
+
+    Returns:
+        List of TextSpan objects.
+
+    Examples:
+        >>> spans = parse_inline("Hello *world*")
+        >>> len(spans)
+        3
+        >>> spans[1].strong
+        True
+        >>> spans[1].text
+        'world'
+    """
+    import unicodedata
+
+    if not text:
+        return [TextSpan(text="")]
+
+    def is_whitespace(char: str | None) -> bool:
+        """Check if char is whitespace (including zero-width space)."""
+        return char is None or char in _WHITESPACE_CHARS
+
+    def is_valid_toggle(pos: int) -> bool:
+        """Check if character at position is a valid toggle."""
+        char = text[pos]
+        prev_char = text[pos - 1] if pos > 0 else None
+        next_char = text[pos + 1] if pos < len(text) - 1 else None
+
+        # Must have non-whitespace on at least one side that isn't the toggle char
+        prev_valid = (
+            prev_char is not None and not is_whitespace(prev_char) and prev_char != char
+        )
+        next_valid = (
+            next_char is not None and not is_whitespace(next_char) and next_char != char
+        )
+
+        if not (prev_valid or next_valid):
+            return False
+
+        # Check if between two punctuation/symbols - not a toggle
+        if prev_char and next_char:
+            prev_cat = unicodedata.category(prev_char)
+            next_cat = unicodedata.category(next_char)
+            # P = punctuation, S = symbol
+            if prev_cat.startswith(("P", "S")) and next_cat.startswith(("P", "S")):
+                return False
+
+        return True
+
+    spans: list[TextSpan] = []
+    current_text = ""
+    strong = False
+    emphasis = False
+    code = False
+
+    toggles = {"*": "strong", "_": "emphasis", "`": "code"}
+
+    i = 0
+    while i < len(text):
+        char = text[i]
+
+        if char in toggles and is_valid_toggle(i):
+            # Save current span if non-empty
+            if current_text:
+                spans.append(
+                    TextSpan(
+                        text=current_text, strong=strong, emphasis=emphasis, code=code
+                    )
+                )
+                current_text = ""
+
+            # Toggle the formatting
+            if char == "*":
+                strong = not strong
+            elif char == "_":
+                emphasis = not emphasis
+            elif char == "`":
+                code = not code
+        else:
+            current_text += char
+
+        i += 1
+
+    # Add final span (unclosed toggles auto-close)
+    if current_text or strong or emphasis or code:
+        spans.append(
+            TextSpan(text=current_text, strong=strong, emphasis=emphasis, code=code)
+        )
+
+    return spans if spans else [TextSpan(text="")]
+
+
+def _render_spans_html(spans: list[TextSpan]) -> str:
+    """Render list of TextSpan to HTML.
+
+    Args:
+        spans: List of text spans with formatting.
+
+    Returns:
+        HTML string with proper tags.
+    """
+    import html as html_module
+
+    result = []
+    for span in spans:
+        text = html_module.escape(span.text)
+
+        if span.code:
+            text = f"<code>{text}</code>"
+        if span.emphasis:
+            text = f"<em>{text}</em>"
+        if span.strong:
+            text = f"<strong>{text}</strong>"
+
+        result.append(text)
+
+    return "".join(result)
 
 
 @dataclass
@@ -325,19 +494,32 @@ class ScrolltextDocument:
         import html as html_module
 
         lines: list[str] = []
-        in_list = False
+        # Stack of (level, is_ordered) for tracking nested lists
+        list_stack: list[tuple[int, bool]] = []
+
+        def close_lists_to_level(target_level: int) -> None:
+            """Close nested lists down to target level."""
+            while list_stack and list_stack[-1][0] >= target_level:
+                _, was_ordered = list_stack.pop()
+                tag = "ol" if was_ordered else "ul"
+                lines.append(f"</{tag}>")
+
+        def close_all_lists() -> None:
+            """Close all open lists."""
+            close_lists_to_level(0)
 
         for node in self.nodes:
-            # Close list if we're not in a list item
-            if in_list and not isinstance(node, ListItem):
-                lines.append("</ul>")
-                in_list = False
+            # Close lists if we're not in a list item
+            if not isinstance(node, ListItem):
+                close_all_lists()
 
             if isinstance(node, Heading):
                 text = html_module.escape(node.text)
                 lines.append(f"<h{node.level}>{text}</h{node.level}>")
             elif isinstance(node, Paragraph):
-                text = html_module.escape(node.text)
+                # Parse inline markup for paragraphs
+                spans = parse_inline(node.text)
+                text = _render_spans_html(spans)
                 lines.append(f"<p>{text}</p>")
             elif isinstance(node, Link):
                 url = html_module.escape(node.url)
@@ -359,20 +541,32 @@ class ScrolltextDocument:
                 else:
                     lines.append(f"<pre><code>{content}</code></pre>")
             elif isinstance(node, Quote):
-                text = html_module.escape(node.text)
+                # Parse inline markup for quotes
+                spans = parse_inline(node.text)
+                text = _render_spans_html(spans)
                 lines.append(f"<blockquote><p>{text}</p></blockquote>")
             elif isinstance(node, ListItem):
-                if not in_list:
-                    lines.append("<ul>")
-                    in_list = True
-                text = html_module.escape(node.text)
+                # Handle nested lists with proper opening/closing
+                target_level = node.level
+
+                # Close deeper nesting levels
+                close_lists_to_level(target_level)
+
+                # Open new list if needed (at this level or if empty stack)
+                if not list_stack or list_stack[-1][0] < target_level:
+                    tag = "ol" if node.ordered else "ul"
+                    lines.append(f"<{tag}>")
+                    list_stack.append((target_level, node.ordered))
+
+                # Parse inline markup for list items
+                spans = parse_inline(node.text)
+                text = _render_spans_html(spans)
                 lines.append(f"<li>{text}</li>")
             elif isinstance(node, ThematicBreak):
                 lines.append("<hr>")
 
-        # Close any open list
-        if in_list:
-            lines.append("</ul>")
+        # Close any remaining open lists
+        close_all_lists()
 
         return "\n".join(lines)
 
@@ -411,7 +605,9 @@ class ScrolltextDocument:
             elif isinstance(node, Quote):
                 lines.append(f"> {node.text}")
             elif isinstance(node, ListItem):
-                lines.append(f"* {node.text}")
+                # Use asterisks to represent nesting level in Gemtext
+                prefix = "*" * node.level
+                lines.append(f"{prefix} {node.text}")
             elif isinstance(node, ThematicBreak):
                 # Gemtext doesn't have thematic breaks, use empty line
                 lines.append("")
@@ -453,7 +649,9 @@ class ScrolltextDocument:
             elif isinstance(node, Quote):
                 lines.append(f'"{node.text}"')
             elif isinstance(node, ListItem):
-                lines.append(f"• {node.text}")
+                # Indent nested items
+                indent = "  " * (node.level - 1)
+                lines.append(f"{indent}• {node.text}")
             elif isinstance(node, ThematicBreak):
                 lines.append("---")
 
@@ -462,6 +660,25 @@ class ScrolltextDocument:
 
 # Regex for parsing link lines
 _LINK_RELATION_PATTERN = re.compile(r"\[([^\]]*)\]")
+
+# Linetype escape sequences - backslash followed by these prefixes
+# converts the line to a paragraph with the backslash removed
+_ESCAPE_PATTERNS = (
+    "\\*",
+    "\\**",
+    "\\***",
+    "\\****",
+    "\\#",
+    "\\##",
+    "\\###",
+    "\\####",
+    "\\#####",
+    "\\>",
+    "\\=>",
+    "\\=:",
+    "\\```",
+    "\\---",
+)
 
 
 class ScrolltextParser:
@@ -508,6 +725,14 @@ class ScrolltextParser:
             >>> node.level
             1
         """
+        # Handle linetype escaping - backslash at start escapes line prefixes
+        # Must check this before code blocks since \``` should also escape
+        if line.startswith("\\"):
+            for pattern in _ESCAPE_PATTERNS:
+                if line.startswith(pattern):
+                    # Return as paragraph with backslash removed
+                    return Paragraph(text=line[1:])
+
         # Handle code blocks
         if line.startswith("```"):
             if self.in_code_block:
@@ -551,9 +776,22 @@ class ScrolltextParser:
         if line.startswith(">"):
             return Quote(text=line[1:].strip())
 
-        # List item
-        if line.startswith("* ") or line == "*":
-            return ListItem(text=line[1:].strip() if len(line) > 1 else "")
+        # List item (1-4 asterisks followed by space)
+        if line.startswith("*"):
+            level = 0
+            for char in line:
+                if char == "*":
+                    level += 1
+                else:
+                    break
+
+            # Valid: 1-4 asterisks followed by space, or just asterisks alone
+            if 1 <= level <= 4 and (len(line) == level or line[level] == " "):
+                text = line[level:].strip() if len(line) > level else ""
+                ordered, marker = self._detect_ordered_list(text)
+                if ordered:
+                    text = self._strip_ordered_prefix(text)
+                return ListItem(text=text, level=level, ordered=ordered, marker=marker)
 
         # Thematic break
         if line.strip() == "---":
@@ -565,6 +803,66 @@ class ScrolltextParser:
 
         # Paragraph (default)
         return Paragraph(text=line)
+
+    def _detect_ordered_list(self, text: str) -> tuple[bool, str]:
+        """Detect if list item text starts with an ordered list marker.
+
+        Ordered list markers are:
+        - Digits followed by a dot (e.g., "1.", "23.")
+        - Single letter a-z or A-Z followed by a dot (e.g., "a.", "B.")
+
+        Args:
+            text: List item text to check.
+
+        Returns:
+            (is_ordered, marker) tuple where marker is the number/letter.
+
+        Examples:
+            >>> parser = ScrolltextParser()
+            >>> parser._detect_ordered_list("1. Item")
+            (True, '1')
+            >>> parser._detect_ordered_list("a. Item")
+            (True, 'a')
+            >>> parser._detect_ordered_list("Item")
+            (False, '')
+        """
+        if not text:
+            return False, ""
+
+        # Check for digit(s) followed by dot
+        i = 0
+        while i < len(text) and text[i].isdigit():
+            i += 1
+
+        if i > 0 and i < len(text) and text[i] == ".":
+            return True, text[:i]
+
+        # Check for single letter a-z or A-Z followed by dot
+        if len(text) >= 2 and text[0].isalpha() and text[1] == ".":
+            return True, text[0]
+
+        return False, ""
+
+    def _strip_ordered_prefix(self, text: str) -> str:
+        """Remove ordered list prefix (e.g., '1. ' or 'a. ') from text.
+
+        Args:
+            text: Text with ordered list prefix.
+
+        Returns:
+            Text with prefix stripped.
+
+        Examples:
+            >>> parser = ScrolltextParser()
+            >>> parser._strip_ordered_prefix("1. Item")
+            'Item'
+            >>> parser._strip_ordered_prefix("a. Item")
+            'Item'
+        """
+        dot_pos = text.find(".")
+        if dot_pos != -1 and dot_pos + 1 < len(text):
+            return text[dot_pos + 1 :].lstrip()
+        return text
 
     def _parse_link(self, content: str, is_input: bool) -> Link:
         """Parse link line content.

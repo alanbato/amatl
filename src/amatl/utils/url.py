@@ -87,6 +87,12 @@ def parse_url(url: str) -> ParsedURL:
     if parsed.fragment:
         raise ValueError(f"URL must not contain fragment: {url}")
 
+    # Reject URI parameters (per protocol spec)
+    # Note: urlparse only populates params for known schemes like http,
+    # so we also check for semicolons in the path directly
+    if parsed.params or ";" in (parsed.path or ""):
+        raise ValueError(f"URL must not contain URI parameters: {url}")
+
     # Get port (default to 5699)
     port = parsed.port if parsed.port is not None else DEFAULT_PORT
 
@@ -99,9 +105,7 @@ def parse_url(url: str) -> ParsedURL:
     else:
         host_part = f"{parsed.hostname}:{port}"
 
-    normalized = urlunparse(
-        ("scroll", host_part, path, parsed.params, parsed.query, "")
-    )
+    normalized = urlunparse(("scroll", host_part, path, "", parsed.query, ""))
 
     return ParsedURL(
         scheme="scroll",
@@ -129,9 +133,7 @@ def validate_url(url: str) -> None:
     # Check length
     url_bytes = url.encode("utf-8")
     if len(url_bytes) > MAX_URL_LENGTH:
-        raise ValueError(
-            f"URL too long: {len(url_bytes)} bytes (max {MAX_URL_LENGTH})"
-        )
+        raise ValueError(f"URL too long: {len(url_bytes)} bytes (max {MAX_URL_LENGTH})")
 
     # Parse to validate structure
     parse_url(url)

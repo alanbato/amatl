@@ -147,6 +147,11 @@ class ScrollServerProtocol(asyncio.Protocol):
         """
         self._cancel_timeout()
 
+        # Check for UTF-8 BOM (U+FEFF encoded as 0xEF 0xBB 0xBF)
+        if request_line.startswith(b"\xef\xbb\xbf"):
+            self._send_error(59, "Request must not begin with BOM")
+            return
+
         # Decode request line
         try:
             line = request_line.decode("utf-8")
