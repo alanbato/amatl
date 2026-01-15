@@ -224,7 +224,7 @@ def get(
             error_console.print(f"[red]TLS error:[/] {e.hostname}: {e.cause}")
             raise typer.Exit(code=1) from e
         except ScrollProtocolError as e:
-            error_console.print(f"[red]Protocol error:[/] {e.message}")
+            error_console.print(f"[red]Protocol error:[/] {e}")
             raise typer.Exit(code=1) from e
         except ScrollClientError as e:
             error_console.print(f"[red]Error:[/] {e}")

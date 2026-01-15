@@ -11,7 +11,13 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING
 
-from amatl.protocol import CRLF, MAX_REQUEST_SIZE, ScrollRequest, ScrollResponse
+from amatl.protocol import (
+    CRLF,
+    MAX_REQUEST_SIZE,
+    ScrollRequest,
+    ScrollResponse,
+    StatusCode,
+)
 
 if TYPE_CHECKING:
     from asyncio import Transport
@@ -78,7 +84,7 @@ class ScrollServerProtocol(asyncio.Protocol):
         self._client_ip: str = ""
         self._client_port: int = 0
 
-    def connection_made(self, transport: Transport) -> None:
+    def connection_made(self, transport: Transport) -> None:  # type: ignore[override]
         """Called when the TLS handshake completes.
 
         Starts the timeout timer and extracts client info.
@@ -216,7 +222,7 @@ class ScrollServerProtocol(asyncio.Protocol):
             response = await self.request_handler(request, context)
         except Exception as e:
             logger.exception("Handler error for %s: %s", request.url, e)
-            response = ScrollResponse.error(40, "Internal server error")
+            response = ScrollResponse.error(StatusCode(40), "Internal server error")
 
         self._send_response(response)
 

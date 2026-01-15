@@ -63,7 +63,7 @@ class ScrollClientProtocol(asyncio.Protocol):
         self._buffer = bytearray()
         self._timeout_handle: asyncio.TimerHandle | None = None
 
-    def connection_made(self, transport: Transport) -> None:
+    def connection_made(self, transport: Transport) -> None:  # type: ignore[override]
         """Called when the TLS handshake completes.
 
         Sends the request immediately and starts the timeout timer.
